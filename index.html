@@ -51,10 +51,17 @@
   .slot canvas { width:40px; height:40px; image-rendering:pixelated; }
   .slot .num { position:absolute; top:1px; left:4px; font-size:11px; color:#ddd;
                text-shadow:1px 1px 0 #000; }
+  #hearts { position:absolute; bottom:86px; left:50%; transform:translateX(-50%);
+            display:flex; gap:2px; }
+  #hearts canvas { width:18px; height:20px; image-rendering:pixelated; }
   #stats { position:absolute; top:10px; left:10px; font-family:monospace; font-size:13px;
            color:#fff; text-shadow:1px 1px 0 #000; line-height:1.5; white-space:pre; }
   #waterfx { position:fixed; inset:0; background:rgba(24,64,148,.35); display:none; z-index:5; }
   #waterfx.on { display:block; }
+  /* ---------- Flash rouge quand on reçoit des dégâts (T1-01) ---------- */
+  #hurtfx { position:fixed; inset:0; background:rgba(255,30,30,.5); opacity:0;
+            display:none; z-index:6; pointer-events:none; }
+  #hurtfx.on { display:block; }
 </style>
 </head>
 <body>
@@ -103,9 +110,11 @@
 </div>
 
 <div id="waterfx"></div>
+<div id="hurtfx"></div>
 
 <div id="hud">
   <div id="crosshair"></div>
+  <div id="hearts"></div>
   <div id="hotbar"></div>
   <div id="stats"></div>
 </div>
@@ -133,6 +142,7 @@ const GRAVITY = 26;
 const JUMP_V = 8.2;
 const WALK = 4.3, SPRINT = 6.9, FLY_SPEED = 11;
 const EYE = 1.62, P_HEIGHT = 1.8, P_RADIUS = 0.3;
+const MAX_HP = 20;              // santé max : 10 cœurs de 2 HP (T1-01)
 
 const AIR = 0, GRASS = 1, DIRT = 2, STONE = 3, SAND = 4,
       LOG = 5, LEAVES = 6, WATER = 7, PLANKS = 8, BRICK = 9;
@@ -634,6 +644,8 @@ const player = {
   vel: { x:0, y:0, z:0 },
   yaw: 0, pitch: 0,
   onGround: false, fly: false,
+  hp: MAX_HP,                   // santé (T1-01)
+  invuln: 0,                    // invulnérabilité après dégâts, en secondes (T1-01)
 };
 const keys = { fwd:false, back:false, left:false, right:false, jump:false, sprint:false };
 let selectedSlot = 0;
@@ -652,6 +664,29 @@ function respawn(){
   player.pos.set(8.5, sy, 8.5);
   player.vel.x = player.vel.y = player.vel.z = 0;
   player.fly = false;
+  player.hp = MAX_HP;           // T1-01 : on réapparaît à pleine santé
+  player.invuln = 0;
+}
+
+// ---------------------------------------------------------------------
+// Survie (T1-01) : tous les dégâts du jeu passent par hurtPlayer(n, cause)
+// afin de centraliser invulnérabilité, flash rouge et mémoire de la cause.
+// ---------------------------------------------------------------------
+let hurtTimer = 0;              // secondes restantes de flash rouge
+let hurtCause = '';             // cause du dernier dégât (réutilisée par l'écran de mort, T1-04)
+
+function hurtPlayer(n, cause){
+  if(n <= 0 || player.invuln > 0) return;   // fenêtre d'invulnérabilité : un seul dégât compté
+  player.hp = Math.max(0, player.hp - n);
+  player.invuln = 0.5;
+  if(cause) hurtCause = cause;
+  hurtTimer = 0.4;
+  hurtFxEl.classList.add('on');
+  hurtFxEl.style.opacity = '0.85';
+}
+function healPlayer(n){
+  if(n <= 0) return;
+  player.hp = Math.min(MAX_HP, player.hp + n);
 }
 
 function resolveAxis(a){
@@ -737,6 +772,7 @@ function moveCollide(h, inWater){
 }
 
 function updatePlayer(dt){
+  if(player.invuln > 0) player.invuln -= dt;   // décrémentation de l'invulnérabilité (T1-01)
   // direction de déplacement selon le yaw
   const sy = Math.sin(player.yaw), cy = Math.cos(player.yaw);
   const fx = -sy, fz = -cy;          // avant
@@ -1045,6 +1081,7 @@ const menuEl = document.getElementById('menu');
 const pauseEl = document.getElementById('pause');
 const hudEl = document.getElementById('hud');
 const waterFxEl = document.getElementById('waterfx');
+const hurtFxEl = document.getElementById('hurtfx');
 const statsEl = document.getElementById('stats');
 const seedInput = document.getElementById('seedInput');
 const menuErr = document.getElementById('menuErr');
@@ -1069,9 +1106,75 @@ function selectSlot(i){
   document.querySelectorAll('.slot').forEach((el, j) => el.classList.toggle('sel', j === i));
 }
 
+// ---------------------------------------------------------------------
+// Barre de santé (T1-01) : 10 cœurs en pixel art dessinés sur canvas
+// 9×10 (carte 7×8 + contour d'1 px), aucun asset externe.
+// ---------------------------------------------------------------------
+const HEART_MAP = [               // X = pixel rempli
+  '.XX.XX.',
+  'XXXXXXX',
+  'XXXXXXX',
+  'XXXXXXX',
+  '.XXXXX.',
+  '.XXXXX.',
+  '..XXX..',
+  '...X...',
+];
+const heartEls = [];
+let lastHpShown = -1;
+
+function drawHeartIcon(cv, state){
+  const g = cv.getContext('2d');
+  g.clearRect(0, 0, 9, 10);
+  const W = 7, H = 8;
+  const put = (x, y, col) => { g.fillStyle = col; g.fillRect(x, y, 1, 1); };
+  const isFill = (mx, my) =>
+    mx >= 0 && mx < W && my >= 0 && my < H && HEART_MAP[my][mx] === 'X';
+  const at = (cx, cy) => isFill(cx - 1, cy - 1);
+  for(let y = 0; y < H; y++) for(let x = 0; x < W; x++){
+    if(!isFill(x, y)) continue;
+    const left = x <= 3;   // moitié gauche du cœur (pour l'état « demi-cœur »)
+    let col = (state === 'empty' || (state === 'half' && !left)) ? '#4a4a4a' : '#d32f2f';
+    if(state !== 'empty' && (state === 'full' || left) &&
+       ((x === 2 && y === 1) || (x === 4 && y === 1))) col = '#ff8a80';   // reflet
+    put(x + 1, y + 1, col);
+  }
+  // contour : tout pixel vide adjacent à un pixel rempli
+  for(let cy = 0; cy < 10; cy++) for(let cx = 0; cx < 9; cx++){
+    if(at(cx, cy)) continue;
+    if(at(cx - 1, cy) || at(cx + 1, cy) || at(cx, cy - 1) || at(cx, cy + 1))
+      put(cx, cy, state === 'empty' ? '#2b2b2b' : '#401010');
+  }
+}
+function buildHeartsUI(){
+  const box = document.getElementById('hearts');
+  for(let i = 0; i < 10; i++){
+    const cv = document.createElement('canvas');
+    cv.width = 9; cv.height = 10;
+    box.appendChild(cv);
+    heartEls.push(cv);
+  }
+  updateHearts();
+}
+function updateHearts(){
+  if(player.hp === lastHpShown) return;   // ne redessine que si la santé change
+  lastHpShown = player.hp;
+  for(let i = 0; i < 10; i++){
+    const lo = i * 2;   // ce cœur couvre les PV lo et lo+1
+    drawHeartIcon(heartEls[i],
+      player.hp >= lo + 2 ? 'full' : (player.hp >= lo + 1 ? 'half' : 'empty'));
+  }
+}
+
 let fpsFrames = 0, fpsTime = 0;
 function updateHUD(dt){
   fpsFrames++; fpsTime += dt;
+  updateHearts();
+  if(hurtTimer > 0){                       // flash rouge qui s'estompe (T1-01)
+    hurtTimer -= dt;
+    hurtFxEl.style.opacity = String(Math.max(0, hurtTimer / 0.4) * 0.85);
+    if(hurtTimer <= 0) hurtFxEl.classList.remove('on');
+  }
   if(fpsTime >= 0.5){
     const fps = Math.round(fpsFrames / fpsTime);
     fpsFrames = 0; fpsTime = 0;
@@ -1254,6 +1357,7 @@ function boot(){
 
   initRenderer();
   buildHotbarUI();
+  buildHeartsUI();
   requestAnimationFrame(animate);
 }
 boot();

@@ -3,8 +3,18 @@
 const fs = require('fs');
 
 // ---------- stubs DOM ----------
-function makeCtx(){ return { fillStyle:'', fillRect(){}, drawImage(){}, imageSmoothingEnabled:false }; }
-function makeCanvas(){ return { width:0, height:0, getContext:()=>makeCtx() }; }
+// Contexte canvas stub : enregistre les couleurs de remplissage (ops) pour
+// permettre aux tests de vérifier les cœurs pixel-art (T1-01). Un seul ctx
+// par canvas (mis en cache) afin que les ops survivent aux getContext répétés.
+function makeCtx(){
+  return { fillStyle:'', ops:[], imageSmoothingEnabled:false,
+           fillRect(x,y,w,h){ this.ops.push(this.fillStyle); },
+           clearRect(){ this.ops.length = 0; },   // redraw = nouvelles ops seulement
+           drawImage(){} };
+}
+function makeCanvas(){
+  return { width:0, height:0, _ctx:null, getContext(){ return this._ctx || (this._ctx = makeCtx()); } };
+}
 function makeEl(){
   return {
     children:[], style:{}, value:'', textContent:'',
@@ -60,7 +70,15 @@ global.THREE = global.window.THREE = {
 
 // ---------- chargement du jeu ----------
 const code = fs.readFileSync(process.argv[2] || '/tmp/mcw_game.js', 'utf8');
-eval(code + '\n;global.__T = { initWorld, updateWorld, updatePlayer, buildChunkMesh, generateChunkData, chunks, getBlockGlobal, solidAt, terrainHeight, raycastVoxel, player, HOTBAR, AIR, WATER, GRASS, LOG, STONE, SAND, LEAVES, HEIGHT, CHUNK, SEA, setBlockWorld, disturbWater, updateWaterFlow, canFlowInto, flowQueue, keys };');
+// Les fonctions introduites par les lots récents sont exportées avec un garde
+// `typeof` : tests/buggy.js (variante historique d'avant le lot 1) ne les
+// contient pas et ne doit pas faire échouer le chargement de la suite.
+eval(code + '\n;global.__T = { initWorld, updateWorld, updatePlayer, buildChunkMesh, generateChunkData, chunks, getBlockGlobal, solidAt, terrainHeight, raycastVoxel, player, HOTBAR, AIR, WATER, GRASS, LOG, STONE, SAND, LEAVES, HEIGHT, CHUNK, SEA, setBlockWorld, disturbWater, updateWaterFlow, canFlowInto, flowQueue, keys,' +
+  ' hurtPlayer: typeof hurtPlayer !== "undefined" ? hurtPlayer : null,' +
+  ' healPlayer: typeof healPlayer !== "undefined" ? healPlayer : null,' +
+  ' MAX_HP: typeof MAX_HP !== "undefined" ? MAX_HP : 20,' +
+  ' heartEls: typeof heartEls !== "undefined" ? heartEls : [],' +
+  ' updateHearts: typeof updateHearts !== "undefined" ? updateHearts : null };');
 
 const T = global.__T;
 let failures = 0;
@@ -362,6 +380,48 @@ console.log('--- régression : pas de marche automatique en l\'air (double saut 
   check('air : aucun atterrissage en l\'air (pas de double saut)', !midAirLand);
   check('air : progression freinée, pas d\'escalade fulgurante (maxY 30 prem. trames=' +
         maxYSpan30.toFixed(2) + ' < 13)', maxYSpan30 < 13);
+}
+
+// ---------------------------------------------------------------------
+// Survie T1-01 : système de vie, dégâts, soins, barre de 10 cœurs
+// ---------------------------------------------------------------------
+console.log('--- survie T1-01 : vie, dégâts, soins et cœurs ---');
+if(typeof T.hurtPlayer !== 'function'){
+  console.log('  (ignoré : la variante boguée n\'a pas de système de vie)');
+} else {
+  T.initWorld('monde-survie');
+  check('vie initiale : hp = 20 au spawn (respawn)', T.player.hp === T.MAX_HP && T.MAX_HP === 20);
+  check('HUD : 10 emplacements de cœur', els['hearts'].children.length === 10);
+
+  T.player.invuln = 0;
+  T.hurtPlayer(6, 'test');
+  check('hurtPlayer(6) : hp 20 -> 14', T.player.hp === 14);
+  check('flash rouge activé (#hurtfx.on)', els['hurtfx'].classList._s.has('on'));
+  T.hurtPlayer(6, 'test');
+  check('invulnérabilité : le dégât suivant est ignoré (hp reste 14)', T.player.hp === 14);
+  T.player.invuln = 0;
+  T.hurtPlayer(6, 'test');
+  check('après invulnérabilité : dégât compté à nouveau (hp = 8)', T.player.hp === 8);
+
+  T.healPlayer(50);
+  check('healPlayer(50) : plafonné à 20', T.player.hp === T.MAX_HP);
+
+  T.player.invuln = 0;
+  T.hurtPlayer(100, 'test');
+  check('hp plancher à 0 (jamais négatif)', T.player.hp === 0);
+
+  // États des cœurs : hp=14 -> 7 cœurs pleins, 3 vides
+  T.player.hp = 14; T.updateHearts();
+  const ops0 = T.heartEls[0].getContext('2d').ops.join(',');
+  const ops9 = T.heartEls[9].getContext('2d').ops.join(',');
+  check('cœur 1 : plein (rouge #d32f2f)', ops0.includes('#d32f2f'));
+  check('cœur 10 : vide (gris #4a4a4a, pas de rouge)', ops9.includes('#4a4a4a') && !ops9.includes('#d32f2f'));
+  // hp=13 -> le cœur 7 (i=6) est à moitié plein : rouge à gauche, gris à droite
+  T.player.hp = 13; T.updateHearts();
+  const ops6 = T.heartEls[6].getContext('2d').ops.join(',');
+  check('cœur 7 : demi-cœur (rouge + gris)', ops6.includes('#d32f2f') && ops6.includes('#4a4a4a'));
+
+  T.player.hp = T.MAX_HP; T.player.invuln = 0;   // état propre pour la suite
 }
 
 console.log(failures === 0 ? '\nTOUS LES TESTS PASSENT' : '\n' + failures + ' TEST(S) EN ÉCHEC');
