@@ -1,6 +1,6 @@
 # T1-02 — Dégâts de chute
 
-> Lot 1 — Survie · Priorité : **haute** · Taille : **petite** · Dépend de : T1-01 · Statut : `À faire`
+> Lot 1 — Survie · Priorité : **haute** · Taille : **petite** · Dépend de : T1-01 · Statut : `Terminé`
 
 ## Objectif
 
@@ -26,11 +26,11 @@ Infliger des dégâts quand le joueur tombe de plus de 3 blocs, comme Minecraft.
 
 ## Critères d'acceptation (« Done when »)
 
-- [ ] Chute de 10 blocs → 7 dégâts (`floor(10-3)`), survit à 20 hp.
-- [ ] Chute de 3 blocs ou moins → 0 dégât.
-- [ ] Chute dans l'eau → 0 dégât, quelle que soit la hauteur.
-- [ ] En mode vol → 0 dégât.
-- [ ] Pas de double comptage en cas d'atterrissage saccadé (plusieurs frames « au sol »).
+- [x] Chute de 10 blocs → 7 dégâts (`floor(10-3)`), survit à 20 hp.
+- [x] Chute de 3 blocs ou moins → 0 dégât.
+- [x] Chute dans l'eau → 0 dégât, quelle que soit la hauteur.
+- [x] En mode vol → 0 dégât.
+- [x] Pas de double comptage en cas d'atterrissage saccadé (plusieurs frames « au sol »).
 
 ## Notes techniques
 
@@ -49,8 +49,23 @@ Infliger des dégâts quand le joueur tombe de plus de 3 blocs, comme Minecraft.
   la coupure du vol à haute altitude **compte** comme une chute — à trancher à l'implémentation,
   recommendation : compter la chute depuis la coupure du vol).
 
+## Notes d'implémentation
+
+- `fallPeak` (point le plus haut en l'air) suivi dans `updatePlayer()` : remis à zéro au
+  sol / départ de saut, maintenu en l'air, remis à zéro **chaque frame en mode vol**.
+- Dégât déclenché sur la transition `!onGround → onGround` après les sous-pas :
+  `dist = fallPeak - y` ; si `dist > 3` → `hurtPlayer(floor(dist - 3), 'chute')`.
+  Le compteur est remis à zéro dans la même frame → pas de double comptage.
+- **Eau** : les blocs aux pieds et à la tête sont revérifiés à l'atterrissage ;
+  de l'eau à l'un d'eux annule les dégâts (l'eau casse la chute). La logique
+  `tDepuisEau` (§10.2 du JOURNAL) est inchangée.
+- **Vol** : aucun dégât en vol ; coupure du vol à haute altitude = chute depuis la
+  coupure (recommandation du ticket retenue, testée).
+- `respawn()` remet `fallPeak` à zéro. 6 nouveaux tests (`node tests/run.js` → 51/51).
+
 ## Suivi
 
 | Date | Événement |
 |------|-----------|
 | 2026-12-07 | Création du ticket |
+| 2026-12-07 | Implémenté et testé — commit `lot1: T1-02 — Dégâts de chute` |

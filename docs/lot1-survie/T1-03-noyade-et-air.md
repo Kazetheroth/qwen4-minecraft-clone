@@ -1,6 +1,6 @@
 # T1-03 — Noyade et bulles d'air
 
-> Lot 1 — Survie · Priorité : **haute** · Taille : **moyenne** · Dépend de : T1-01 · Statut : `À faire`
+> Lot 1 — Survie · Priorité : **haute** · Taille : **moyenne** · Dépend de : T1-01 · Statut : `Terminé`
 
 ## Objectif
 
@@ -29,10 +29,10 @@ Gérer l'air quand la tête est sous l'eau : jauge de bulles, puis dégâts de n
 
 ## Critères d'acceptation (« Done when »)
 
-- [ ] Les bulles s'affichent et se vident quand la tête reste sous l'eau.
-- [ ] À air vide : 1 dégât de noyade par seconde (la mort fonctionne via T1-04).
-- [ ] Revenir à la surface régénère l'air jusqu'au maximum.
-- [ ] Hors de l'eau : l'air reste full, aucune bulle ne se vide.
+- [x] Les bulles s'affichent et se vident quand la tête reste sous l'eau.
+- [x] À air vide : 1 dégât de noyade par seconde (la mort fonctionne via T1-04).
+- [x] Revenir à la surface régénère l'air jusqu'au maximum.
+- [x] Hors de l'eau : l'air reste full, aucune bulle ne se vide.
 
 ## Notes techniques
 
@@ -46,8 +46,22 @@ Gérer l'air quand la tête est sous l'eau : jauge de bulles, puis dégâts de n
 - Remonter → `air` revient à 300 en moins de 4 s simulées.
 - Hors de l'eau pendant 10 s → `air === 300`.
 
+## Notes d'implémentation
+
+- `player.air = MAX_AIR (300)` ; boucle intégrée dans `updatePlayer()` juste après la
+  détection d'eau : tête immergée (`headInWater`, réutilisée pour `#waterfx`) →
+  `-10 unités/s` ; sinon régénération à `+100 unités/s` (plein en 3 s), donc sortie
+  d'eau « immédiate » au ressenti. `air <= 0` → `drownTimer` cumule, 1 dégât
+  `hurtPlayer(1, 'noyade')` par seconde entamée.
+- `respawn()` remet `air` au maximum et `drownTimer` à zéro.
+- Bulles : 10 canvas 9×9 dans `#bubbles` (au-dessus des cœurs), carte 7×7 + contour,
+  une bulle par tranche de 30 unités (`ceil(air/30)` pleines), redraw uniquement au
+  changement de tranche. Aucun asset externe.
+- 8 nouveaux tests (`node tests/run.js` → 59/59).
+
 ## Suivi
 
 | Date | Événement |
 |------|-----------|
 | 2026-12-07 | Création du ticket |
+| 2026-12-07 | Implémenté et testé — commit `lot1: T1-03 — Noyade et bulles d'air` |
