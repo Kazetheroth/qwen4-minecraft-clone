@@ -666,6 +666,7 @@ function respawn(){
   player.fly = false;
   player.hp = MAX_HP;           // T1-01 : on réapparaît à pleine santé
   player.invuln = 0;
+  fallPeak = player.pos.y;      // T1-02 : compteur de chute remis à zéro au spawn
 }
 
 // ---------------------------------------------------------------------
@@ -736,6 +737,10 @@ function collidesAt(px, py, pz){
 // marche de sortie d'eau en l'air, rien d'autre.
 let tDepuisEau = 99;
 
+// Dégâts de chute (T1-02) : point le plus haut atteint en l'air depuis le
+// dernier contact au sol (ou la coupure du vol). Remis à zéro à l'atterrissage.
+let fallPeak = 0;
+
 function moveCollide(h, inWater){
   const p = player.pos, v = player.vel;
   const sx = p.x, sz = p.z;
@@ -793,6 +798,16 @@ function updatePlayer(dt){
   waterFxEl.classList.toggle('on', headInWater);
   tDepuisEau = inWater ? 0 : tDepuisEau + dt;
 
+  // --- Dégâts de chute (T1-02) : suivi du point le plus haut en l'air ---
+  const wasOnGround = player.onGround;
+  if(player.fly){
+    fallPeak = player.pos.y;                    // en vol : aucun dégât de chute
+  } else if(wasOnGround && player.vel.y >= 0){
+    fallPeak = player.pos.y;                    // au sol / départ de saut
+  } else if(player.pos.y > fallPeak){
+    fallPeak = player.pos.y;                    // en l'air : on retient le sommet
+  }
+
   // vitesse horizontale cible
   let speed = player.fly ? FLY_SPEED : (keys.sprint && !inWater ? SPRINT : WALK);
   if(inWater && !player.fly) speed *= 0.6;
@@ -828,6 +843,20 @@ function updatePlayer(dt){
     const h = Math.min(rem, 1 / 120);
     rem -= h;
     moveCollide(h, inWater);
+  }
+
+  // Atterrissage (T1-02) : transition !onGround → onGround. Le compteur est
+  // remis à zéro immédiatement : les frames « au sol » suivantes ne
+  // re-déclenchent aucun dégât (pas de double comptage saccadé).
+  if(!wasOnGround && player.onGround){
+    const dist = fallPeak - player.pos.y;
+    const feetInW = getBlockGlobal(fxp, Math.floor(player.pos.y + 0.4), fzp) === WATER;
+    const headInW = getBlockGlobal(fxp, Math.floor(player.pos.y + EYE), fzp) === WATER;
+    if(dist > 3 && !feetInW && !headInW)        // l'eau casse la chute
+      hurtPlayer(Math.floor(dist - 3), 'chute');
+    fallPeak = player.pos.y;
+  } else if(player.onGround){
+    fallPeak = player.pos.y;
   }
 
   if(player.pos.y < -12) respawn();

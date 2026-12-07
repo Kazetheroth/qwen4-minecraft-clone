@@ -424,5 +424,74 @@ if(typeof T.hurtPlayer !== 'function'){
   T.player.hp = T.MAX_HP; T.player.invuln = 0;   // état propre pour la suite
 }
 
+// ---------------------------------------------------------------------
+// Survie T1-02 : dégâts de chute (> 3 blocs), exemptions eau et vol
+// ---------------------------------------------------------------------
+console.log('--- survie T1-02 : dégâts de chute ---');
+if(typeof T.hurtPlayer !== 'function'){
+  console.log('  (ignoré : la variante boguée n\'a pas de dégâts de chute)');
+} else {
+  const flatChunk = (cx, cz, topY) => {
+    const c = mkChunk(cx, cz);
+    for(let z = 0; z < 16; z++) for(let x = 0; x < 16; x++)
+      for(let y = 0; y <= topY; y++) c.data[LIDX(x, y, z)] = T.STONE;
+    return c;
+  };
+  const dropPlayer = (wx, wz, y) => {
+    T.player.pos.set(wx, y, wz);
+    T.player.vel.x = T.player.vel.y = T.player.vel.z = 0;
+    T.player.fly = false;
+    T.player.hp = T.MAX_HP;
+    T.player.invuln = 0;
+    T.player.onGround = true;      // première frame : remise à zéro du compteur
+    T.keys.fwd = T.keys.back = T.keys.left = T.keys.right = false;
+    T.keys.jump = T.keys.sprint = false;
+  };
+
+  { // Chute de 10 blocs (y=21 → sol y=11) : 7 dégâts, pas de double comptage
+    flatChunk(48, 48, 10);
+    dropPlayer(48 * 16 + 8.5, 48 * 16 + 8.5, 21);
+    for(let i = 0; i < 300; i++) T.updatePlayer(1 / 60);
+    check('chute de 10 blocs : 7 dégâts (hp = 13)', T.player.hp === T.MAX_HP - 7);
+    check('pas de double comptage sur les frames « au sol » suivantes',
+          T.player.hp === T.MAX_HP - 7);
+  }
+  { // Chute courte (2 blocs) : aucun dégât
+    flatChunk(50, 50, 10);
+    dropPlayer(50 * 16 + 8.5, 50 * 16 + 8.5, 13);
+    for(let i = 0; i < 300; i++) T.updatePlayer(1 / 60);
+    check('chute de 2 blocs : 0 dégât', T.player.hp === T.MAX_HP);
+  }
+  { // Chute de 21 blocs dans un bassin : l'eau casse la chute → 0 dégât
+    const B = 51 * 16;
+    const c = mkChunk(51, 51);
+    for(let z = 0; z < 16; z++) for(let x = 0; x < 16; x++){
+      for(let y = 0; y <= 2; y++) c.data[LIDX(x, y, z)] = T.STONE;    // fond, sommet y=3
+      for(let y = 3; y <= 14; y++) c.data[LIDX(x, y, z)] = T.WATER;   // eau y=3..14
+    }
+    dropPlayer(B + 8.5, B + 8.5, 24);
+    for(let i = 0; i < 420; i++) T.updatePlayer(1 / 60);
+    check('chute dans l\'eau : 0 dégât quelle que soit la hauteur', T.player.hp === T.MAX_HP);
+  }
+  { // Vol stationnaire : aucun dégât
+    flatChunk(52, 52, 10);
+    dropPlayer(52 * 16 + 8.5, 52 * 16 + 8.5, 25);
+    T.player.fly = true;
+    for(let i = 0; i < 120; i++) T.updatePlayer(1 / 60);
+    check('mode vol : 0 dégât en stationnaire', T.player.hp === T.MAX_HP);
+  }
+  { // Règle retenue : la coupure du vol à haute altitude compte comme une
+    // chute depuis la coupure (recommandation du ticket).
+    flatChunk(53, 53, 10);
+    dropPlayer(53 * 16 + 8.5, 53 * 16 + 8.5, 21);
+    T.player.fly = true;
+    for(let i = 0; i < 60; i++) T.updatePlayer(1 / 60);   // stationnaire à y=21
+    T.player.fly = false;                                  // coupure du vol
+    for(let i = 0; i < 300; i++) T.updatePlayer(1 / 60);
+    check('coupure du vol à y=21 : chute depuis la coupure (hp = 13)',
+          T.player.hp === T.MAX_HP - 7);
+  }
+}
+
 console.log(failures === 0 ? '\nTOUS LES TESTS PASSENT' : '\n' + failures + ' TEST(S) EN ÉCHEC');
 process.exit(failures === 0 ? 0 : 1);
