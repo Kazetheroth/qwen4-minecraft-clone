@@ -1,0 +1,368 @@
+// Harnais de test : exécute la logique du jeu avec des stubs THREE/DOM.
+'use strict';
+const fs = require('fs');
+
+// ---------- stubs DOM ----------
+function makeCtx(){ return { fillStyle:'', fillRect(){}, drawImage(){}, imageSmoothingEnabled:false }; }
+function makeCanvas(){ return { width:0, height:0, getContext:()=>makeCtx() }; }
+function makeEl(){
+  return {
+    children:[], style:{}, value:'', textContent:'',
+    classList:{ _s:new Set(), add(c){this._s.add(c);}, remove(c){this._s.delete(c);},
+                toggle(c,f){ if(f===undefined){ this._s.has(c)?this._s.delete(c):this._s.add(c);} else if(f) this._s.add(c); else this._s.delete(c); } },
+    appendChild(c){ this.children.push(c); return c; },
+    addEventListener(){},
+  };
+}
+const els = {};
+global.document = {
+  body: makeEl(),
+  createElement:(t)=> t==='canvas' ? makeCanvas() : makeEl(),
+  getElementById:(id)=> (els[id] || (els[id] = makeEl())),
+  querySelectorAll:()=>[],
+  addEventListener(){},
+  pointerLockElement:null,
+};
+global.innerWidth = 1280; global.innerHeight = 720;
+const store = {};
+global.localStorage = { getItem:k=> (k in store ? store[k] : null),
+                        setItem:(k,v)=>{ store[k] = String(v); },
+                        removeItem:k=>{ delete store[k]; } };
+global.requestAnimationFrame = ()=>{};
+global.window = { addEventListener(){}, devicePixelRatio:1 };
+
+// ---------- stubs THREE ----------
+let meshCount = 0;
+class V3 { constructor(x=0,y=0,z=0){ this.x=x; this.y=y; this.z=z; }
+  set(x,y,z){ this.x=x; this.y=y; this.z=z; return this; }
+  copy(v){ this.x=v.x; this.y=v.y; this.z=v.z; return this; } }
+global.THREE = global.window.THREE = {
+  Vector3:V3,
+  Color:class { constructor(){ this.r=0; this.g=0; this.b=0; } setRGB(r,g,b){ this.r=r; this.g=g; this.b=b; return this; } copy(c){ this.r=c.r; this.g=c.g; this.b=c.b; return this; } },
+  Scene:class { constructor(){ this.fog=null; } add(){} remove(){} },
+  Fog:class { constructor(c,n,f){ this.color={ copy(){} }; } },
+  PerspectiveCamera:class { constructor(){ this.rotation={order:'',x:0,y:0}; this.position=new V3(); this.aspect=1; }
+    getWorldDirection(v){ return v.set(0,0,-1); } updateProjectionMatrix(){} },
+  WebGLRenderer:class { constructor(){ this.domElement=makeEl(); this.domElement.requestPointerLock=()=>{}; }
+    setPixelRatio(){} setSize(){} setClearColor(){} render(){} },
+  AmbientLight:class { constructor(c,i){ this.intensity=i; } },
+  DirectionalLight:class { constructor(c,i){ this.intensity=i; this.position=new V3(); this.target={ position:new V3(), updateMatrixWorld(){} }; } },
+  CanvasTexture:class { constructor(c){ this.image=c; } },
+  NearestFilter:1, DoubleSide:2,
+  MeshLambertMaterial:class { constructor(o){ Object.assign(this,o); } },
+  BufferGeometry:class { setAttribute(){} setIndex(){} dispose(){} computeBoundingSphere(){} },
+  Float32BufferAttribute:class { constructor(a,s){ this.array=a; this.itemSize=s; } },
+  Mesh:class { constructor(g,m){ meshCount++; this.geometry=g; this.material=m; this.position=new V3(); } },
+  EdgesGeometry:class {}, BoxGeometry:class {},
+  LineSegments:class { constructor(){ this.position=new V3(); this.visible=false; } },
+  LineBasicMaterial:class {},
+};
+
+// ---------- chargement du jeu ----------
+const code = fs.readFileSync(process.argv[2] || '/tmp/mcw_game.js', 'utf8');
+eval(code + '\n;global.__T = { initWorld, updateWorld, updatePlayer, buildChunkMesh, generateChunkData, chunks, getBlockGlobal, solidAt, terrainHeight, raycastVoxel, player, HOTBAR, AIR, WATER, GRASS, LOG, STONE, SAND, LEAVES, HEIGHT, CHUNK, SEA, setBlockWorld, disturbWater, updateWaterFlow, canFlowInto, flowQueue, keys };');
+
+const T = global.__T;
+let failures = 0;
+function check(name, cond){
+  if(cond) console.log('  OK  ' + name);
+  else { console.log('  FAIL ' + name); failures++; }
+}
+const LIDX = (x, y, z) => (y * 16 + z) * 16 + x;
+function mkChunk(cx, cz){
+  const c = { cx, cz, data:new Uint8Array(16 * 16 * T.HEIGHT), mesh:null, wmesh:null, dirty:true };
+  T.chunks.set(cx + ',' + cz, c);
+  return c;
+}
+function pumpFlow(maxWaves){
+  for(let i = 0; i < maxWaves && T.flowQueue.length; i++) T.updateWaterFlow(1);
+}
+
+console.log('--- initWorld("monde-test") ---');
+T.initWorld('monde-test');
+check('spawn au-dessus du sol', T.player.pos.y >= 1);
+
+console.log('--- streaming : 300 frames ---');
+for(let i = 0; i < 300; i++) T.updateWorld();
+let withData = 0, waterSeen = false, grassSeen = false, sandSeen = false;
+for(const c of T.chunks.values()){
+  if(!c.data) continue;
+  withData++;
+  for(let i = 0; i < c.data.length; i++){
+    const id = c.data[i];
+    if(id === T.WATER) waterSeen = true;
+    else if(id === T.GRASS) grassSeen = true;
+    else if(id === T.SAND) sandSeen = true;
+  }
+}
+check('chunks générés (' + withData + ')', withData >= 40);
+check('eau présente', waterSeen);
+check('herbe présente', grassSeen);
+check('sable présent', sandSeen);
+check('mailles créées (' + meshCount + ')', meshCount >= 40);
+
+console.log('--- arbres + grottes sur une zone terrestre (large) ---');
+// trouve la zone la plus haute autour du spawn pour cette seed
+let best = { h:-1, x:0, z:0 };
+for(let z = -800; z < 800; z += 5) for(let x = -800; x < 800; x += 5){
+  const h = T.terrainHeight(x, z);
+  if(h > best.h) best = { x, z, h };
+}
+console.log('  zone la plus haute : (' + best.x + ',' + best.z + ') h=' + best.h);
+const cx0 = Math.floor(best.x / 16), cz0 = Math.floor(best.z / 16);
+for(let dz = -2; dz <= 2; dz++) for(let dx = -2; dx <= 2; dx++){
+  const c = { cx:cx0+dx, cz:cz0+dz, data:null, mesh:null, wmesh:null, dirty:false };
+  T.chunks.set(c.cx + ',' + c.cz, c);
+  T.generateChunkData(c);
+}
+let treeSeen = false, caveAir = 0, logCount = 0;
+for(const c of T.chunks.values()){
+  if(c.cx < cx0-2 || c.cx > cx0+2 || c.cz < cz0-2 || c.cz > cz0+2 || !c.data) continue;
+  for(let z = 0; z < 16; z++) for(let x = 0; x < 16; x++){
+    const wx = c.cx*16+x, wz = c.cz*16+z;
+    const h = T.terrainHeight(wx, wz);
+    for(let y = 1; y < T.HEIGHT; y++){
+      const id = c.data[((y*16)+z)*16+x];
+      if(id === T.LOG) { treeSeen = true; logCount++; }
+      if(id === T.AIR && y < h - 3 && h > T.SEA + 3) caveAir++;
+    }
+  }
+}
+check('arbres présents (' + logCount + ' blocs bois)', treeSeen);
+check('grottes présentes (' + caveAir + ' cellules air souterraines)', caveAir > 10);
+
+console.log('--- déterminisme de la graine ---');
+const h1 = T.terrainHeight(123, -456), h2 = T.terrainHeight(123, -456);
+check('terrainHeight déterministe', h1 === h2);
+T.initWorld('monde-test');
+check('même seed => même hauteur', T.terrainHeight(123, -456) === h1);
+T.initWorld('autre-seed');
+// (pas forcément différent, mais on vérifie au moins l'absence de crash)
+check('changement de seed sans crash', true);
+T.initWorld('monde-test');
+
+console.log('--- physique : le joueur tombe et atterrit ---');
+// Chunk plat dédié (le spawn naturel peut être en pleine mer : le joueur y flotte).
+{
+  const B = 44 * 16;
+  const cFlat = mkChunk(44, 44);
+  for(let z = 0; z < 16; z++) for(let x = 0; x < 16; x++)
+    for(let y = 0; y <= 10; y++) cFlat.data[LIDX(x, y, z)] = T.STONE;
+  T.player.pos.set(B + 8.5, T.HEIGHT - 2, B + 8.5);
+  T.player.vel.x = T.player.vel.y = T.player.vel.z = 0;
+  T.player.fly = false;
+  for(let i = 0; i < 400; i++) T.updatePlayer(1/60);
+  const groundY = T.player.pos.y;
+  check('atterrissage sur le sol (y=' + groundY.toFixed(2) + ')', groundY === 11);
+  check('au sol (onGround)', T.player.onGround === true);
+
+  console.log('--- physique : pas de traversée de mur ---');
+  function forceSet(wx, wy, wz, id){
+    const c2 = T.chunks.get((wx >> 4) + ',' + (wz >> 4));
+    if(c2 && c2.data) c2.data[((wy*16)+(wz&15))*16+(wx&15)] = id;
+  }
+  const wallX = B + 10;
+  for(let y = 11; y < 14; y++) for(let dz = -1; dz <= 1; dz++) forceSet(wallX, y, B + 8 + dz, T.STONE);
+  T.player.pos.set(B + 8.5, 11, B + 8.5);
+  T.player.vel.x = 30; T.player.vel.y = 0; T.player.vel.z = 0;
+  for(let i = 0; i < 120; i++) T.updatePlayer(1/60);
+  check('mur bloqué à x=' + T.player.pos.x.toFixed(2) + ' (< ' + wallX + ')', T.player.pos.x < wallX);
+
+  console.log('--- raycast DDA ---');
+  const hit = T.raycastVoxel(B + 8.5, 12.0, B + 8.5, 0, -1, 0, 5);
+  check('raycast vers le bas touche un bloc', hit !== null);
+  if(hit) check('normale du raycast = +y', hit.ny === 1);
+  const hit2 = T.raycastVoxel(B + 8.5, 12.0, B + 8.5, 0, 1, 0, 5);
+  check('raycast vers le ciel ne touche rien', hit2 === null);
+}
+
+console.log('--- culling des faces : chunk plein de pierre ---');
+// chunk entièrement stone => très peu de faces (seulement la surface externe)
+{
+  const c = { cx:1000, cz:1000, data:new Uint8Array(16*16*T.HEIGHT), mesh:null, wmesh:null, dirty:true };
+  for(let i = 0; i < c.data.length; i++) c.data[i] = T.STONE;
+  // compte les faces émises via un maillage manuel : on réutilise buildChunkMesh mais scene est stub
+  T.buildChunkMesh(c);
+  check('chunk plein : maillage sans erreur', true);
+  // vérification indirecte : un chunk plein doit avoir moins de faces qu'un chunk air+sol
+}
+
+console.log('--- sauvegarde localStorage ---');
+check('seed stockée', typeof store['mcw_seed'] === 'string');
+
+// =====================================================================
+// Nouveaux tests : sortie d'eau, marche automatique, physique de l'eau
+// =====================================================================
+console.log('--- marche automatique : gravir une marche d\'1 bloc ---');
+{
+  const B = 40 * 16;                       // coordonnées monde du chunk (40,40)
+  const c = mkChunk(40, 40);
+  for(let z = 0; z < 16; z++) for(let x = 0; x < 16; x++)
+    for(let y = 0; y <= 10; y++) c.data[LIDX(x, y, z)] = T.STONE;
+  for(let x = 5; x < 16; x++) for(let z = 0; z < 16; z++)
+    c.data[LIDX(x, 11, z)] = T.STONE;                        // plateau surélevé d'1 bloc
+  T.player.pos.set(B + 3.5, 11.0, B + 7.5);
+  T.player.vel.x = T.player.vel.y = T.player.vel.z = 0;
+  T.player.yaw = -Math.PI / 2;                              // avant = +x
+  T.player.fly = false;
+  T.keys.fwd = true; T.keys.jump = false; T.keys.sprint = false;
+  for(let i = 0; i < 240; i++) T.updatePlayer(1 / 60);
+  T.keys.fwd = false;
+  check('marche auto : joueur sur le plateau (x=' + T.player.pos.x.toFixed(2) + ', y=' + T.player.pos.y.toFixed(2) + ')',
+        T.player.pos.x > B + 5.2 && T.player.pos.y > 11.9);
+}
+
+console.log('--- eau : sortir de l\'eau sur la berge sans casser un bloc ---');
+{
+  const B = 41 * 16;
+  const c = mkChunk(41, 41);
+  for(let z = 0; z < 16; z++) for(let x = 0; x < 16; x++){
+    for(let y = 0; y <= 20; y++) c.data[LIDX(x, y, z)] = T.STONE;
+    if(x <= 7){ for(let y = 21; y <= 23; y++) c.data[LIDX(x, y, z)] = T.WATER; }  // bassin, surface 24
+    else      { for(let y = 21; y <= 24; y++) c.data[LIDX(x, y, z)] = T.STONE; }  // berge, sommet 25
+  }
+  T.player.pos.set(B + 6.5, 21.3, B + 8.5);
+  T.player.vel.x = T.player.vel.y = T.player.vel.z = 0;
+  T.player.yaw = -Math.PI / 2;                              // nage vers la berge (+x)
+  T.player.fly = false;
+  T.keys.fwd = true; T.keys.jump = true; T.keys.sprint = false;
+  for(let i = 0; i < 600; i++) T.updatePlayer(1 / 60);
+  T.keys.fwd = T.keys.jump = false;
+  const fb = T.getBlockGlobal(Math.floor(T.player.pos.x), Math.floor(T.player.pos.y), Math.floor(T.player.pos.z));
+  check('sortie d\'eau : joueur sur la berge (x=' + T.player.pos.x.toFixed(2) + ', y=' + T.player.pos.y.toFixed(2) + ')',
+        T.player.pos.x > B + 8.2 && T.player.pos.y > 24.9 && fb !== T.WATER);
+}
+
+console.log('--- eau : le joueur coule sans touche (physique Minecraft) ---');
+{
+  const B = 43 * 16;
+  const c = mkChunk(43, 43);
+  for(let z = 0; z < 16; z++) for(let x = 0; x < 16; x++){
+    for(let y = 0; y <= 20; y++) c.data[LIDX(x, y, z)] = T.STONE;
+    for(let y = 21; y <= 30; y++) c.data[LIDX(x, y, z)] = T.WATER;   // bassin profond
+  }
+  const y0 = 28.0;
+  T.player.pos.set(B + 7.5, y0, B + 7.5);
+  T.player.vel.x = T.player.vel.y = T.player.vel.z = 0;
+  T.player.fly = false;
+  T.keys.fwd = T.keys.jump = T.keys.sprint = false;
+  for(let i = 0; i < 60; i++) T.updatePlayer(1 / 60);               // 1 s sans touche
+  const ySink = T.player.pos.y;
+  check('coulée : le joueur coule sans appuyer sur Espace (y=' + ySink.toFixed(2) + ' < ' + (y0 - 0.5).toFixed(2) + ')',
+        ySink < y0 - 0.5 && T.player.vel.y < 0);
+  T.keys.jump = true;
+  for(let i = 0; i < 60; i++) T.updatePlayer(1 / 60);               // 1 s d'Espace
+  T.keys.jump = false;
+  const ySwim = T.player.pos.y;
+  check('nage : Espace fait remonter le joueur (y=' + ySwim.toFixed(2) + ' > ' + (ySink + 1.5).toFixed(2) + ')',
+        ySwim > ySink + 1.5);
+}
+
+console.log('--- eau : déversement dans un bloc cassé à côté de l\'eau ---');
+{
+  const B = 42 * 16;
+  const c = mkChunk(42, 42);
+  for(let z = 0; z < 16; z++) for(let x = 0; x < 16; x++){
+    for(let y = 0; y <= 10; y++) c.data[LIDX(x, y, z)] = T.STONE;
+    if(x >= 8){ for(let y = 11; y <= 13; y++) c.data[LIDX(x, y, z)] = T.WATER; }        // bassin
+    else if(x === 7){ for(let y = 11; y <= 13; y++) c.data[LIDX(x, y, z)] = T.STONE; }  // paroi
+  }
+  T.disturbWater(B + 2, 10, B + 2);   // aucune eau voisine : rien ne doit se passer
+  check('pas de flux sans eau voisine', T.flowQueue.length === 0);
+  T.setBlockWorld(B + 7, 11, B + 5, T.AIR);                     // casse la paroi près du bassin
+  T.disturbWater(B + 7, 11, B + 5);
+  pumpFlow(30);
+  check('trou près de l\'eau rempli', T.getBlockGlobal(B + 7, 11, B + 5) === T.WATER);
+  check('propagation latérale jusqu\'à 7 blocs (x=0 rempli)', T.getBlockGlobal(B + 0, 11, B + 5) === T.WATER);
+  check('pas de fontaine au-dessus de la surface (y=14 reste air)', T.getBlockGlobal(B + 8, 14, B + 5) === T.AIR);
+  check('pas de fuite dans un chunk non chargé', T.getBlockGlobal(B + 7, 11, B - 1) === T.AIR);
+}
+
+console.log('--- eau : chute dans un trou sous l\'eau ---');
+{
+  const B = 43 * 16;
+  const c = mkChunk(43, 43);
+  for(let z = 0; z < 16; z++) for(let x = 0; x < 16; x++){
+    for(let y = 0; y <= 10; y++) c.data[LIDX(x, y, z)] = T.STONE;
+    for(let y = 11; y <= 13; y++) c.data[LIDX(x, y, z)] = T.WATER;   // bassin complet
+  }
+  for(let y = 1; y <= 10; y++) T.setBlockWorld(B + 5, y, B + 5, T.AIR);  // puits de 10 blocs de profond
+  T.disturbWater(B + 5, 10, B + 5);
+  pumpFlow(30);
+  check('eau qui tombe : puits rempli (y=10, y=2, y=1)',
+        T.getBlockGlobal(B + 5, 10, B + 5) === T.WATER &&
+        T.getBlockGlobal(B + 5, 2, B + 5) === T.WATER &&
+        T.getBlockGlobal(B + 5, 1, B + 5) === T.WATER);
+  check('lit de roche intact (y=0)', T.getBlockGlobal(B + 5, 0, B + 5) === T.STONE);
+}
+
+// =====================================================================
+// Régression : téléportation à travers un plafond en sautant (resolveAxis)
+// et escalade des marches en l'air (moveCollide)
+// =====================================================================
+console.log('--- régression : pas de téléportation à travers un plafond en sautant ---');
+{
+  const B = 45 * 16;
+  const c = mkChunk(45, 45);
+  for(let z = 0; z < 16; z++) for(let x = 0; x < 16; x++){
+    for(let y = 0; y <= 10; y++) c.data[LIDX(x, y, z)] = T.STONE;  // sol, sommet y=11
+    c.data[LIDX(x, 13, z)] = T.STONE;                               // plafond, face inf. y=13
+  }
+  // Position à cheval sur 2 colonnes en x et z (9.0 ± 0.3 → colonnes {8,9}) :
+  // c'est la configuration qui déclenchait l'ejection à travers le plafond.
+  T.player.pos.set(B + 9.0, 11, B + 9.0);
+  T.player.vel.x = T.player.vel.y = T.player.vel.z = 0;
+  T.player.yaw = 0;
+  T.player.fly = false;
+  T.keys.fwd = T.keys.sprint = false; T.keys.jump = true;
+  let maxY = 0;
+  for(let i = 0; i < 300; i++){
+    T.updatePlayer(1 / 60);
+    if(T.player.pos.y > maxY) maxY = T.player.pos.y;
+  }
+  T.keys.jump = false;
+  for(let i = 0; i < 120; i++) T.updatePlayer(1 / 60);   // laisser le joueur se stabiliser
+  check('plafond : jamais au-dessus du plafond (maxY=' + maxY.toFixed(2) + ' < 13)', maxY < 13);
+  // Invariant : le joueur doit rester dans la pièce (sous le plafond). Avec le
+  // bug il est éjecté sur le toit (y≈14) ; avec le correctif il se stabilise au
+  // sol (y=11). On vérifie y < 13 plutôt que la valeur exacte (le joueur peut
+  // encore rebondir au moment de la mesure).
+  check('plafond : stabilisé sous le plafond, pas sur le toit (y=' + T.player.pos.y.toFixed(2) + ' < 13)',
+        T.player.pos.y < 13);
+}
+
+console.log('--- régression : pas de marche automatique en l\'air (double saut / escalade fulgurante) ---');
+{
+  const B = 46 * 16;
+  const c = mkChunk(46, 46);
+  for(let z = 0; z < 16; z++) for(let x = 0; x < 16; x++)
+    for(let y = 0; y <= 10; y++) c.data[LIDX(x, y, z)] = T.STONE;   // sol, sommet y=11
+  // Escalier de 6 marches (x=5..10, somets y=12..17) sur la colonne z=8
+  for(let s = 0; s < 6; s++)
+    for(let y = 11; y <= 11 + s; y++) c.data[LIDX(5 + s, y, 8)] = T.STONE;
+  // Mur final : trop haut pour être franchi légitimement
+  for(let y = 11; y <= 25; y++) c.data[LIDX(12, y, 8)] = T.STONE;
+  T.player.pos.set(B + 4.5, 11, B + 8.5);
+  T.player.vel.x = T.player.vel.y = T.player.vel.z = 0;
+  T.player.yaw = -Math.PI / 2;                              // avant = +x
+  T.player.fly = false;
+  T.keys.fwd = true; T.keys.jump = true; T.keys.sprint = false;
+  // Invariant physique : onGround && vy>0.5 = atterrissage en l'air, i.e. une
+  // marche gravie pendant l'ascension (impossible légitimement). Le bug (step-up
+  // autorisé en l'air) le déclenche vers la frame 8 ; le correctif jamais.
+  // Le joueur est sec (le test plafond vient de sécher tDepuisEau sur 420 trames),
+  // donc l'exception « sortie d'eau » (tDepuisEau < 0.5) n'est pas active.
+  let midAirLand = false, maxYSpan30 = 0;
+  for(let i = 0; i < 180; i++){
+    T.updatePlayer(1 / 60);
+    if(T.player.onGround && T.player.vel.y > 0.5) midAirLand = true;
+    if(i < 30 && T.player.pos.y > maxYSpan30) maxYSpan30 = T.player.pos.y;
+  }
+  T.keys.fwd = T.keys.jump = false;
+  check('air : aucun atterrissage en l\'air (pas de double saut)', !midAirLand);
+  check('air : progression freinée, pas d\'escalade fulgurante (maxY 30 prem. trames=' +
+        maxYSpan30.toFixed(2) + ' < 13)', maxYSpan30 < 13);
+}
+
+console.log(failures === 0 ? '\nTOUS LES TESTS PASSENT' : '\n' + failures + ' TEST(S) EN ÉCHEC');
+process.exit(failures === 0 ? 0 : 1);
