@@ -78,7 +78,10 @@ eval(code + '\n;global.__T = { initWorld, updateWorld, updatePlayer, buildChunkM
   ' healPlayer: typeof healPlayer !== "undefined" ? healPlayer : null,' +
   ' MAX_HP: typeof MAX_HP !== "undefined" ? MAX_HP : 20,' +
   ' heartEls: typeof heartEls !== "undefined" ? heartEls : [],' +
-  ' updateHearts: typeof updateHearts !== "undefined" ? updateHearts : null };');
+  ' updateHearts: typeof updateHearts !== "undefined" ? updateHearts : null,' +
+  ' MAX_AIR: typeof MAX_AIR !== "undefined" ? MAX_AIR : 300,' +
+  ' bubbleEls: typeof bubbleEls !== "undefined" ? bubbleEls : [],' +
+  ' updateBubbles: typeof updateBubbles !== "undefined" ? updateBubbles : null };');
 
 const T = global.__T;
 let failures = 0;
@@ -491,6 +494,75 @@ if(typeof T.hurtPlayer !== 'function'){
     check('coupure du vol à y=21 : chute depuis la coupure (hp = 13)',
           T.player.hp === T.MAX_HP - 7);
   }
+}
+
+// ---------------------------------------------------------------------
+// Survie T1-03 : noyade — jauge d'air, dégâts, régénération, bulles
+// ---------------------------------------------------------------------
+console.log('--- survie T1-03 : noyade et bulles d\'air ---');
+if(typeof T.hurtPlayer !== 'function' || typeof T.updateBubbles !== 'function'){
+  console.log('  (ignoré : la variante boguée n\'a pas de système d\'air)');
+} else {
+  // Bassin profond : chunk 54,54 — pierre y=0..2, eau y=3..20
+  const BW = 54 * 16;
+  {
+    const c = mkChunk(54, 54);
+    for(let z = 0; z < 16; z++) for(let x = 0; x < 16; x++){
+      for(let y = 0; y <= 2; y++) c.data[LIDX(x, y, z)] = T.STONE;
+      for(let y = 3; y <= 20; y++) c.data[LIDX(x, y, z)] = T.WATER;
+    }
+    T.player.pos.set(BW + 8.5, 10, BW + 8.5);     // tête sous l'eau (yeux à y≈11,6)
+    T.player.vel.x = T.player.vel.y = T.player.vel.z = 0;
+    T.player.fly = false; T.player.onGround = false;
+    T.player.hp = T.MAX_HP; T.player.invuln = 0;
+    T.player.air = T.MAX_AIR;
+    T.keys.fwd = T.keys.back = T.keys.left = T.keys.right = false;
+    T.keys.jump = T.keys.sprint = false;
+
+    // Immergé 2 s sans nager : l'air baisse d'environ 2×10 = 20 unités
+    for(let i = 0; i < 120; i++) T.updatePlayer(1 / 60);
+    check('immergé 2 s : air ≈ 280 (' + T.player.air.toFixed(1) + ')',
+          Math.abs(T.player.air - (T.MAX_AIR - 20)) < 2);
+
+    // Air forcé à 0 : 1 dégât de noyade par seconde (5,5 s → 5 dégâts)
+    T.player.air = 0;
+    for(let i = 0; i < 330; i++) T.updatePlayer(1 / 60);
+    check('air = 0 immergé 5,5 s : 5 dégâts de noyade (hp = 15)',
+          T.player.hp === T.MAX_HP - 5);
+  }
+  { // Surface : l'air revient au maximum (plein en ~3 s, donc < 4 s)
+    const B = 55 * 16;
+    const c = mkChunk(55, 55);
+    for(let z = 0; z < 16; z++) for(let x = 0; x < 16; x++)
+      for(let y = 0; y <= 10; y++) c.data[LIDX(x, y, z)] = T.STONE;
+    T.player.pos.set(B + 8.5, 11, B + 8.5);       // hors de l'eau
+    T.player.vel.x = T.player.vel.y = T.player.vel.z = 0;
+    T.player.fly = false; T.player.onGround = true;
+    T.player.hp = T.MAX_HP; T.player.invuln = 0;
+    T.player.air = 0;
+    for(let i = 0; i < 240; i++) T.updatePlayer(1 / 60);   // 4 s
+    check('hors de l\'eau : air revenu à 300 en moins de 4 s', T.player.air === T.MAX_AIR);
+    for(let i = 0; i < 600; i++) T.updatePlayer(1 / 60);   // 10 s de plus
+    check('hors de l\'eau 10 s : air reste full', T.player.air === T.MAX_AIR);
+  }
+  { // Bulles : 10 emplacements, vides à air 0, pleines à air max
+    check('HUD : 10 emplacements de bulle', els['bubbles'].children.length === 10);
+    T.player.air = 0; T.updateBubbles();               // tout vider (redraw)
+    T.player.air = T.MAX_AIR; T.updateBubbles();       // puis tout remplir
+    const bFull = T.bubbleEls[0].getContext('2d').ops.join(',');
+    check('bulle pleine (bleu #7ec8ff)', bFull.includes('#7ec8ff'));
+    T.player.air = 0; T.updateBubbles();
+    const bEmpty = T.bubbleEls[9].getContext('2d').ops.join(',');
+    check('bulle vide (pas de bleu, anneau gris #3a3a3a)',
+          !bEmpty.includes('#7ec8ff') && bEmpty.includes('#3a3a3a'));
+    // Une bulle sur deux à mi-air : tranche de 30 unités par bulle
+    T.player.air = 150; T.updateBubbles();
+    const b4 = T.bubbleEls[4].getContext('2d').ops.join(',');
+    const b5 = T.bubbleEls[5].getContext('2d').ops.join(',');
+    check('air 150 : 5 bulles pleines, bulle 6 vide',
+          b4.includes('#7ec8ff') && !b5.includes('#7ec8ff'));
+  }
+  T.player.air = T.MAX_AIR; T.player.hp = T.MAX_HP; T.player.invuln = 0;
 }
 
 console.log(failures === 0 ? '\nTOUS LES TESTS PASSENT' : '\n' + failures + ' TEST(S) EN ÉCHEC');

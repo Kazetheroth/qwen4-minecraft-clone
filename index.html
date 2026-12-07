@@ -54,6 +54,9 @@
   #hearts { position:absolute; bottom:86px; left:50%; transform:translateX(-50%);
             display:flex; gap:2px; }
   #hearts canvas { width:18px; height:20px; image-rendering:pixelated; }
+  #bubbles { position:absolute; bottom:110px; left:50%; transform:translateX(-50%);
+             display:flex; gap:2px; }
+  #bubbles canvas { width:18px; height:18px; image-rendering:pixelated; }
   #stats { position:absolute; top:10px; left:10px; font-family:monospace; font-size:13px;
            color:#fff; text-shadow:1px 1px 0 #000; line-height:1.5; white-space:pre; }
   #waterfx { position:fixed; inset:0; background:rgba(24,64,148,.35); display:none; z-index:5; }
@@ -114,6 +117,7 @@
 
 <div id="hud">
   <div id="crosshair"></div>
+  <div id="bubbles"></div>
   <div id="hearts"></div>
   <div id="hotbar"></div>
   <div id="stats"></div>
@@ -143,6 +147,7 @@ const JUMP_V = 8.2;
 const WALK = 4.3, SPRINT = 6.9, FLY_SPEED = 11;
 const EYE = 1.62, P_HEIGHT = 1.8, P_RADIUS = 0.3;
 const MAX_HP = 20;              // santé max : 10 cœurs de 2 HP (T1-01)
+const MAX_AIR = 300;            // air max : 300 unités = 30 s (équivalent ticks Minecraft, T1-03)
 
 const AIR = 0, GRASS = 1, DIRT = 2, STONE = 3, SAND = 4,
       LOG = 5, LEAVES = 6, WATER = 7, PLANKS = 8, BRICK = 9;
@@ -646,6 +651,7 @@ const player = {
   onGround: false, fly: false,
   hp: MAX_HP,                   // santé (T1-01)
   invuln: 0,                    // invulnérabilité après dégâts, en secondes (T1-01)
+  air: MAX_AIR,                 // air sous l'eau (T1-03)
 };
 const keys = { fwd:false, back:false, left:false, right:false, jump:false, sprint:false };
 let selectedSlot = 0;
@@ -667,6 +673,8 @@ function respawn(){
   player.hp = MAX_HP;           // T1-01 : on réapparaît à pleine santé
   player.invuln = 0;
   fallPeak = player.pos.y;      // T1-02 : compteur de chute remis à zéro au spawn
+  player.air = MAX_AIR;         // T1-03 : on réapparaît avec pleine air
+  drownTimer = 0;
 }
 
 // ---------------------------------------------------------------------
@@ -741,6 +749,9 @@ let tDepuisEau = 99;
 // dernier contact au sol (ou la coupure du vol). Remis à zéro à l'atterrissage.
 let fallPeak = 0;
 
+// Noyade (T1-03) : secondes cumulées avec l'air à zéro (dégât par palier d'1 s).
+let drownTimer = 0;
+
 function moveCollide(h, inWater){
   const p = player.pos, v = player.vel;
   const sx = p.x, sz = p.z;
@@ -806,6 +817,20 @@ function updatePlayer(dt){
     fallPeak = player.pos.y;                    // au sol / départ de saut
   } else if(player.pos.y > fallPeak){
     fallPeak = player.pos.y;                    // en l'air : on retient le sommet
+  }
+
+  // --- Noyade (T1-03) : l'air baisse tête sous l'eau, se régénère à la
+  // surface (plein en ~3 s) ; à air vide, 1 dégât de noyade par seconde.
+  if(headInWater){
+    player.air = Math.max(0, player.air - 10 * dt);
+    if(player.air <= 0){
+      drownTimer += dt;
+      if(drownTimer >= 1){ drownTimer -= 1; hurtPlayer(1, 'noyade'); }
+    }
+  } else {
+    drownTimer = 0;
+    if(player.air < MAX_AIR)
+      player.air = Math.min(MAX_AIR, player.air + (MAX_AIR / 3) * dt);
   }
 
   // vitesse horizontale cible
@@ -1195,10 +1220,68 @@ function updateHearts(){
   }
 }
 
+// ---------------------------------------------------------------------
+// Bulles d'air (T1-03) : 10 bulles pixel art au-dessus des cœurs, une
+// bulle disparaît par tranche de 30 unités d'air (300 = 10 bulles).
+// ---------------------------------------------------------------------
+const BUBBLE_MAP = [               // 7×7, X = pixel rempli
+  '..XXX..',
+  '.XXXXX.',
+  'XXXXXXX',
+  'XXXXXXX',
+  'XXXXXXX',
+  '.XXXXX.',
+  '..XXX..',
+];
+const bubbleEls = [];
+let lastAirShown = -1;
+
+function drawBubbleIcon(cv, state){
+  const g = cv.getContext('2d');
+  g.clearRect(0, 0, 9, 9);
+  const W = 7, H = 7;
+  const put = (x, y, col) => { g.fillStyle = col; g.fillRect(x, y, 1, 1); };
+  const isFill = (mx, my) =>
+    mx >= 0 && mx < W && my >= 0 && my < H && BUBBLE_MAP[my][mx] === 'X';
+  const at = (cx, cy) => isFill(cx - 1, cy - 1);
+  if(state === 'full'){
+    for(let y = 0; y < H; y++) for(let x = 0; x < W; x++){
+      if(!isFill(x, y)) continue;
+      let col = '#7ec8ff';
+      if((x === 2 && y === 1) || (x === 1 && y === 2)) col = '#eaf6ff';   // reflet
+      put(x + 1, y + 1, col);
+    }
+  }
+  // contour : bulle pleine en bleu foncé, bulle vide en simple anneau gris
+  for(let cy = 0; cy < 9; cy++) for(let cx = 0; cx < 9; cx++){
+    if(at(cx, cy)) continue;
+    if(at(cx - 1, cy) || at(cx + 1, cy) || at(cx, cy - 1) || at(cx, cy + 1))
+      put(cx, cy, state === 'full' ? '#1a4a7a' : '#3a3a3a');
+  }
+}
+function buildBubblesUI(){
+  const box = document.getElementById('bubbles');
+  for(let i = 0; i < 10; i++){
+    const cv = document.createElement('canvas');
+    cv.width = 9; cv.height = 9;
+    box.appendChild(cv);
+    bubbleEls.push(cv);
+  }
+  updateBubbles();
+}
+function updateBubbles(){
+  const full = Math.ceil(player.air / 30);   // 1 bulle par tranche de 30 unités
+  if(full === lastAirShown) return;          // ne redessine qu'au changement de tranche
+  lastAirShown = full;
+  for(let i = 0; i < 10; i++)
+    drawBubbleIcon(bubbleEls[i], i < full ? 'full' : 'empty');
+}
+
 let fpsFrames = 0, fpsTime = 0;
 function updateHUD(dt){
   fpsFrames++; fpsTime += dt;
   updateHearts();
+  updateBubbles();
   if(hurtTimer > 0){                       // flash rouge qui s'estompe (T1-01)
     hurtTimer -= dt;
     hurtFxEl.style.opacity = String(Math.max(0, hurtTimer / 0.4) * 0.85);
@@ -1387,6 +1470,7 @@ function boot(){
   initRenderer();
   buildHotbarUI();
   buildHeartsUI();
+  buildBubblesUI();
   requestAnimationFrame(animate);
 }
 boot();
