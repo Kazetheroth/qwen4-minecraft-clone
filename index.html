@@ -33,6 +33,8 @@
                         padding:12px 22px; margin:4px 10px 12px; max-width:560px; font-size:14px;
                         line-height:1.7; color:#cfd8ff; }
   .overlay .benchmark b { color:#9db4ff; }
+  /* ---------- Écran de mort (T1-04) ---------- */
+  #deathCause { color:#ff8a80; font-size:18px; }
   /* ---------- HUD ---------- */
   #hud { position:fixed; inset:0; pointer-events:none; z-index:10; display:none; }
   #hud.on { display:block; }
@@ -110,6 +112,14 @@
   </div></div>
   <button id="btnResume">Reprendre</button>
   <button id="btnMenu" class="secondary">Retour au menu</button>
+</div>
+
+<!-- ================= ÉCRAN DE MORT ================= -->
+<div id="death" class="overlay hidden">
+  <h2>💀 Vous êtes mort</h2>
+  <div class="panel" id="deathCause"></div>
+  <button id="btnRespawn">Réapparaître</button>
+  <div class="hint">L'inventaire est conservé — pas de drop à la mort.</div>
 </div>
 
 <div id="waterfx"></div>
@@ -652,22 +662,37 @@ const player = {
   hp: MAX_HP,                   // santé (T1-01)
   invuln: 0,                    // invulnérabilité après dégâts, en secondes (T1-01)
   air: MAX_AIR,                 // air sous l'eau (T1-03)
+  dead: false,                  // état mort (T1-04)
 };
 const keys = { fwd:false, back:false, left:false, right:false, jump:false, sprint:false };
 let selectedSlot = 0;
 let currentHit = null;
 
-function findSpawnY(wx, wz){
-  for(let y = HEIGHT - 1; y >= 1; y--){
-    const id = getBlockGlobal(wx, y, wz);
-    if(id !== AIR && id !== WATER) return y + 1;
-  }
-  return SEA + 2;
+// T1-04 : spawn terrestre garanti — le spawn historique pouvait tomber en
+// pleine mer (certaines graines, ex. « monde-survie », sont océaniques loin
+// de (8,8) : la première terre y est à ~54 blocs). On cherche donc la colonne
+// voisine la plus proche (anneau carré r = 0..64) dont le terrain dépasse le
+// niveau de la mer et qui est sans arbre (même hash01 que le générateur : un
+// tronc emprisonnerait le joueur). Fonction pure (terrainHeight) : sans
+// dépendance aux chunks, déterministe.
+function findSpawn(wx, wz){
+  for(let r = 0; r <= 64; r++)
+    for(let dx = -r; dx <= r; dx++)
+      for(let dz = -r; dz <= r; dz++){
+        if(Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
+        const h = terrainHeight(wx + dx, wz + dz);
+        if(h > SEA && hash01(wx + dx, wz + dz) >= 0.008)
+          return { x: wx + dx + 0.5, y: h + 1, z: wz + dz + 0.5 };
+      }
+  // Aucune terre à moins de 64 blocs (pleine mer / lac) : comportement
+  // historique — fond des eaux de la colonne demandée (le joueur flotte et
+  // peut rejoindre la surface).
+  return { x: wx + 0.5, y: terrainHeight(wx, wz) + 1, z: wz + 0.5 };
 }
 
 function respawn(){
-  const sy = findSpawnY(8, 8);
-  player.pos.set(8.5, sy, 8.5);
+  const s = findSpawn(8, 8);        // T1-04 : spawn terrestre garanti (sinon fond marin)
+  player.pos.set(s.x, s.y, s.z);
   player.vel.x = player.vel.y = player.vel.z = 0;
   player.fly = false;
   player.hp = MAX_HP;           // T1-01 : on réapparaît à pleine santé
@@ -675,6 +700,8 @@ function respawn(){
   fallPeak = player.pos.y;      // T1-02 : compteur de chute remis à zéro au spawn
   player.air = MAX_AIR;         // T1-03 : on réapparaît avec pleine air
   drownTimer = 0;
+  player.dead = false;          // T1-04 : on est en vie
+  hurtCause = '';               // T1-04 : la cause du dernier dégât est oubliée
 }
 
 // ---------------------------------------------------------------------
@@ -685,17 +712,40 @@ let hurtTimer = 0;              // secondes restantes de flash rouge
 let hurtCause = '';             // cause du dernier dégât (réutilisée par l'écran de mort, T1-04)
 
 function hurtPlayer(n, cause){
-  if(n <= 0 || player.invuln > 0) return;   // fenêtre d'invulnérabilité : un seul dégât compté
+  // L'état dead bride le double déclenchement de la mort (T1-04).
+  if(n <= 0 || player.dead || player.invuln > 0) return;   // fenêtre d'invulnérabilité : un seul dégât compté
   player.hp = Math.max(0, player.hp - n);
   player.invuln = 0.5;
   if(cause) hurtCause = cause;
   hurtTimer = 0.4;
   hurtFxEl.classList.add('on');
   hurtFxEl.style.opacity = '0.85';
+  if(player.hp <= 0) onPlayerDeath();                      // T1-04
 }
 function healPlayer(n){
   if(n <= 0) return;
   player.hp = Math.min(MAX_HP, player.hp + n);
+}
+
+// ---------------------------------------------------------------------
+// Mort (T1-04) : hp <= 0 → état mort, overlay avec la cause, puis respawn
+// via le bouton « Réapparaître ». Décision du ticket : l'inventaire est
+// conservé (pas de drop) — le jeu reste un banc d'essai fun.
+// ---------------------------------------------------------------------
+const DEATH_MESSAGES = {
+  'chute':  'Vous êtes tombé trop haut',
+  'noyade': 'Vous vous êtes noyé',
+};
+
+function onPlayerDeath(){
+  player.dead = true;
+  state = 'dead';                                   // menu | play | pause | dead
+  hurtTimer = 0;                                    // le flash de dégâts cède la place
+  hurtFxEl.classList.remove('on');
+  deathCauseEl.textContent = DEATH_MESSAGES[hurtCause] || 'Vous êtes mort';
+  deathEl.classList.remove('hidden');
+  hudEl.classList.remove('on');
+  try{ document.exitPointerLock(); }catch(e){}      // pointerlockchange réinitialise le reste
 }
 
 function resolveAxis(a){
@@ -788,6 +838,7 @@ function moveCollide(h, inWater){
 }
 
 function updatePlayer(dt){
+  if(player.dead) return;                          // T1-04 : aucune physique pendant l'écran de mort
   if(player.invuln > 0) player.invuln -= dt;   // décrémentation de l'invulnérabilité (T1-01)
   // direction de déplacement selon le yaw
   const sy = Math.sin(player.yaw), cy = Math.cos(player.yaw);
@@ -1139,6 +1190,8 @@ const hurtFxEl = document.getElementById('hurtfx');
 const statsEl = document.getElementById('stats');
 const seedInput = document.getElementById('seedInput');
 const menuErr = document.getElementById('menuErr');
+const deathEl = document.getElementById('death');
+const deathCauseEl = document.getElementById('deathCause');
 
 function buildHotbarUI(){
   const hb = document.getElementById('hotbar');
@@ -1302,7 +1355,7 @@ function updateHUD(dt){
 // ---------------------------------------------------------------------
 // Entrées clavier / souris / pointer lock
 // ---------------------------------------------------------------------
-let state = 'menu';                 // menu | play | pause
+let state = 'menu';                 // menu | play | pause | dead
 let lastSpaceTime = 0;
 const SENS = 0.0023;
 
@@ -1318,6 +1371,7 @@ function keyAction(e){
 }
 
 document.addEventListener('keydown', e => {
+  if(player.dead) return;                          // T1-04 : aucun contrôle pendant l'écran de mort
   const a = keyAction(e);
   if(!a) return;
   if(a === 'jump' && !e.repeat){
@@ -1401,6 +1455,12 @@ document.getElementById('btnMenu').addEventListener('click', () => {
   state = 'menu';
   pauseEl.classList.add('hidden');
   menuEl.classList.remove('hidden');
+});
+document.getElementById('btnRespawn').addEventListener('click', () => {
+  respawn();                                       // T1-04 : spawn mondial, hp/air/vel remis à neuf
+  deathEl.classList.add('hidden');
+  hudEl.classList.add('on');
+  requestLock();                                   // pointerlockchange → state = 'play'
 });
 
 window.addEventListener('resize', () => {

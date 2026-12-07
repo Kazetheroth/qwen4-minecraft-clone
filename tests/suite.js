@@ -32,6 +32,7 @@ global.document = {
   querySelectorAll:()=>[],
   addEventListener(){},
   pointerLockElement:null,
+  exitPointerLock(){ this.pointerLockElement = null; },
 };
 global.innerWidth = 1280; global.innerHeight = 720;
 const store = {};
@@ -81,7 +82,11 @@ eval(code + '\n;global.__T = { initWorld, updateWorld, updatePlayer, buildChunkM
   ' updateHearts: typeof updateHearts !== "undefined" ? updateHearts : null,' +
   ' MAX_AIR: typeof MAX_AIR !== "undefined" ? MAX_AIR : 300,' +
   ' bubbleEls: typeof bubbleEls !== "undefined" ? bubbleEls : [],' +
-  ' updateBubbles: typeof updateBubbles !== "undefined" ? updateBubbles : null };');
+  ' updateBubbles: typeof updateBubbles !== "undefined" ? updateBubbles : null,' +
+  ' respawn: typeof respawn !== "undefined" ? respawn : null,' +
+  ' findSpawn: typeof findSpawn !== "undefined" ? findSpawn : null,' +
+  ' onPlayerDeath: typeof onPlayerDeath !== "undefined" ? onPlayerDeath : null,' +
+  ' getState: typeof state !== "undefined" ? (() => state) : null };');
 
 const T = global.__T;
 let failures = 0;
@@ -176,6 +181,10 @@ console.log('--- physique : le joueur tombe et atterrit ---');
   const groundY = T.player.pos.y;
   check('atterrissage sur le sol (y=' + groundY.toFixed(2) + ')', groundY === 11);
   check('au sol (onGround)', T.player.onGround === true);
+  // La chute de 51 blocs inflige 48 dégâts de chute (T1-02) : le joueur meurt
+  // (T1-04). On le ressuscite pour que la suite (mur, marche, eau, T1-02/03)
+  // parte d'un joueur vivant.
+  T.player.hp = T.MAX_HP; T.player.dead = false; T.player.invuln = 0;
 
   console.log('--- physique : pas de traversée de mur ---');
   function forceSet(wx, wy, wz, id){
@@ -424,7 +433,8 @@ if(typeof T.hurtPlayer !== 'function'){
   const ops6 = T.heartEls[6].getContext('2d').ops.join(',');
   check('cœur 7 : demi-cœur (rouge + gris)', ops6.includes('#d32f2f') && ops6.includes('#4a4a4a'));
 
-  T.player.hp = T.MAX_HP; T.player.invuln = 0;   // état propre pour la suite
+  // hurtPlayer(100) a tué le joueur (T1-04) : état propre pour la suite.
+  T.player.hp = T.MAX_HP; T.player.invuln = 0; T.player.dead = false;
 }
 
 // ---------------------------------------------------------------------
@@ -563,6 +573,109 @@ if(typeof T.hurtPlayer !== 'function' || typeof T.updateBubbles !== 'function'){
           b4.includes('#7ec8ff') && !b5.includes('#7ec8ff'));
   }
   T.player.air = T.MAX_AIR; T.player.hp = T.MAX_HP; T.player.invuln = 0;
+}
+
+// ---------------------------------------------------------------------
+// Survie T1-04 : mort (hp <= 0), écran de mort avec cause, respawn
+// ---------------------------------------------------------------------
+console.log('--- survie T1-04 : mort et respawn ---');
+if(typeof T.hurtPlayer !== 'function' || typeof T.onPlayerDeath !== 'function'){
+  console.log('  (ignoré : la variante boguée n\'a pas d\'écran de mort)');
+} else {
+  // --- Mort par chute : hp = 5, chute de 10 blocs (7 dégâts) → mort ---
+  {
+    const B = 56 * 16;
+    const c = mkChunk(56, 56);
+    for(let z = 0; z < 16; z++) for(let x = 0; x < 16; x++)
+      for(let y = 0; y <= 10; y++) c.data[LIDX(x, y, z)] = T.STONE;
+    T.player.pos.set(B + 8.5, 21, B + 8.5);
+    T.player.vel.x = T.player.vel.y = T.player.vel.z = 0;
+    T.player.fly = false;
+    T.player.hp = 5; T.player.invuln = 0;
+    T.player.air = T.MAX_AIR;
+    T.player.dead = false;
+    T.player.onGround = true;      // première frame : remise à zéro du compteur
+    T.keys.fwd = T.keys.back = T.keys.left = T.keys.right = false;
+    T.keys.jump = T.keys.sprint = false;
+    els['death'].classList.add('hidden');          // état de départ propre
+    for(let i = 0; i < 300; i++) T.updatePlayer(1 / 60);
+    check('mort par chute : hp = 0 et dead actif', T.player.hp === 0 && T.player.dead === true);
+    check('état de jeu « dead »', T.getState() === 'dead');
+    check('overlay de mort affiché', !els['death'].classList._s.has('hidden'));
+    check('cause affichée : « Vous êtes tombé trop haut »',
+          els['deathCause'].textContent === 'Vous êtes tombé trop haut');
+    T.hurtPlayer(10, 'test');
+    check('dead bride hurtPlayer : pas de double déclenchement', T.player.hp === 0);
+    const px = T.player.pos.x, pz = T.player.pos.z;
+    T.keys.fwd = true;
+    for(let i = 0; i < 60; i++) T.updatePlayer(1 / 60);
+    check('écran de mort : une touche pressée ne bouge pas le joueur',
+          T.player.pos.x === px && T.player.pos.z === pz);
+    T.keys.fwd = false;
+  }
+  // --- Mort par noyade : hp = 1, air = 0 sous l'eau → mort ---
+  {
+    const B = 57 * 16;
+    const c = mkChunk(57, 57);
+    for(let z = 0; z < 16; z++) for(let x = 0; x < 16; x++){
+      for(let y = 0; y <= 2; y++) c.data[LIDX(x, y, z)] = T.STONE;
+      for(let y = 3; y <= 20; y++) c.data[LIDX(x, y, z)] = T.WATER;
+    }
+    T.player.pos.set(B + 8.5, 10, B + 8.5);        // immergé (yeux à y≈11,6)
+    T.player.vel.x = T.player.vel.y = T.player.vel.z = 0;
+    T.player.fly = false;
+    T.player.hp = 1; T.player.invuln = 0;
+    T.player.air = 0;
+    T.player.dead = false;
+    T.player.onGround = true;
+    T.keys.fwd = T.keys.back = T.keys.left = T.keys.right = false;
+    T.keys.jump = T.keys.sprint = false;
+    els['death'].classList.add('hidden');
+    for(let i = 0; i < 120; i++) T.updatePlayer(1 / 60);   // 2 s : dégât de noyade à 1 s
+    check('mort par noyade : hp = 0 et dead actif', T.player.hp === 0 && T.player.dead === true);
+    check('cause affichée : « Vous vous êtes noyé »',
+          els['deathCause'].textContent === 'Vous vous êtes noyé');
+  }
+  // --- Respawn : spawn terrestre, pleine vie, contrôles rendus ---
+  // La graine « monde-survie » est océanique près de (8,8) (fond à y=22,
+  // première terre à ~54 blocs) : findSpawn déplace le spawn sur cette terre.
+  {
+    T.respawn();
+    check('respawn : dead = false, hp = 20, air plein',
+          T.player.dead === false && T.player.hp === T.MAX_HP && T.player.air === T.MAX_AIR);
+    check('respawn : vitesse nulle et vol désactivé',
+          T.player.vel.x === 0 && T.player.vel.y === 0 && T.player.vel.z === 0 &&
+          T.player.fly === false);
+    const s = T.findSpawn(8, 8);
+    check('respawn : au spawn (' + s.x + ' ; ' + s.y + ' ; ' + s.z + ')',
+          T.player.pos.x === s.x && T.player.pos.y === s.y && T.player.pos.z === s.z);
+    check('respawn : au-dessus du niveau de la mer', s.y > T.SEA);
+    // Le chunk du spawn peut être hors de la zone pré-générée (±1 chunk) :
+    // on le génère pour vérifier le bloc sous les pieds.
+    const scx = Math.floor(s.x) >> 4, scz = Math.floor(s.z) >> 4;
+    let sc = T.chunks.get(scx + ',' + scz);
+    if(!sc || !sc.data){
+      sc = { cx:scx, cz:scz, data:null, mesh:null, wmesh:null, dirty:false };
+      T.chunks.set(scx + ',' + scz, sc);
+      T.generateChunkData(sc);
+    }
+    const below = T.getBlockGlobal(Math.floor(s.x), Math.floor(s.y) - 1, Math.floor(s.z));
+    check('respawn : bloc solide sous les pieds (hors air/eau) → sortie de l\'eau',
+          below !== T.AIR && below !== T.WATER);
+    // Les contrôles sont de nouveau réactifs après le respawn.
+    T.player.pos.set(56 * 16 + 8.5, 11, 56 * 16 + 8.5);   // à plat sur le chunk 56
+    T.player.vel.x = T.player.vel.y = T.player.vel.z = 0;
+    T.player.fly = false;
+    T.player.yaw = 0;                                      // avant = -z
+    T.player.onGround = true; T.player.invuln = 0;
+    T.keys.fwd = true;
+    for(let i = 0; i < 30; i++) T.updatePlayer(1 / 60);
+    check('après respawn : le joueur répond aux contrôles',
+          T.player.pos.z !== 56 * 16 + 8.5);
+    T.keys.fwd = false;
+  }
+  // État propre pour la suite
+  T.player.hp = T.MAX_HP; T.player.invuln = 0; T.player.air = T.MAX_AIR;
 }
 
 console.log(failures === 0 ? '\nTOUS LES TESTS PASSENT' : '\n' + failures + ' TEST(S) EN ÉCHEC');

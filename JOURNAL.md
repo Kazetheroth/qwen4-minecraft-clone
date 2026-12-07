@@ -338,7 +338,60 @@ Couverture :
 
 ---
 
-## 14. Comment lancer
+## 14. Lot 1 — Survie : vie, dégâts, mort et respawn
+
+Le bac à sable devient un jeu avec une boucle de survie. Quatre tickets
+(`docs/lot1-survie/`), implémentés un par un avec un commit par ticket.
+
+### 14.1 Système de vie (T1-01)
+
+- `player.hp = MAX_HP (20)` ; `hurtPlayer(n, cause)` avec courte invulnérabilité,
+  `healPlayer(n)`.
+- HUD : 10 cœurs en pixel art (canvas 9×9, demi-cœurs), redessinés uniquement
+  quand la santé change.
+
+### 14.2 Dégâts de chute (T1-02)
+
+- Suivi de `fallPeak` : toute chute de plus de 3 blocs inflige
+  `hurtPlayer(distance − 3, 'chute')`.
+- Exemptés : immersion dans l'eau, mode vol, atterrissage sur un bloc tendre.
+
+### 14.3 Noyade et bulles d'air (T1-03)
+
+- `player.air = MAX_AIR (300)` ; tête immergée (`headInWater`, mutualisé avec
+  `#waterfx`) → −10 unités/s ; à la surface → +100 unités/s (plein en 3 s).
+- `air <= 0` → `drownTimer` cumule : 1 dégât `'noyade'` par seconde tant que
+  le joueur reste sous l'eau.
+- HUD : 10 bulles au-dessus des cœurs (une bulle par tranche de 30 unités d'air).
+
+### 14.4 Mort et respawn (T1-04)
+
+- `hp <= 0` → `onPlayerDeath()` : `player.dead = true`, `state = 'dead'`,
+  contrôles et physique coupés (gardes en tête de `updatePlayer()` et `keydown`),
+  overlay de mort plein écran avec la cause (`DEATH_MESSAGES` : « Vous êtes
+  tombé trop haut », « Vous vous êtes noyé »), bouton **« Réapparaître »**.
+- `respawn()` étendu : `hp`/`air`/`vel`/`fly`/`fallPeak`/`drownTimer` remis à
+  neuf, inventaire **conservé** (pas de drop — décision du ticket).
+- **Spawn terrestre garanti** : `findSpawnY()` remplacée par la fonction pure
+  `findSpawn(wx, wz)` → recherche en anneau carré `r = 0..64` de la colonne
+  voisine la plus proche **au-dessus du niveau de la mer et sans arbre**
+  (même `hash01` que le générateur), renvoyant `{x, y, z}`. Motif : le spawn
+  historique pouvait tomber en pleine mer — la graine « monde-survie » est
+  océanique près de (8,8) (première terre à ~54 blocs). Repli si aucune terre à
+  64 blocs : fond des eaux de la colonne demandée, le joueur flotte et peut
+  rejoindre la surface.
+
+### 14.5 Tests du lot
+
+- Harnais Node `tests/run.js` (stubs `THREE`/DOM) : 34 tests existants +
+  39 nouveaux → **73/73 verts**.
+- Variante boguée (`tests/buggy.js`, `node tests/run.js --buggy`) : échoue
+  comme prévu (les blocs « survie » sont sautés par garde `typeof`) — la suite
+  détecte bien les régressions.
+
+---
+
+## 15. Comment lancer
 
 Ouvrir simplement `index.html` dans un navigateur moderne (double-clic ou
 `file://`). Aucune installation ni serveur requis. Cliquer pour verrouiller la souris
@@ -346,5 +399,5 @@ et jouer ; `Échap` pour pause.
 
 ---
 
-*Document généré le 7 décembre 2026 — état final validé par la suite de tests (34/34),
-corrections « eau », « physique : saut sous terre » et « couler sans Espace » incluses.*
+*Document mis à jour le 7 décembre 2026 — état final validé par la suite de tests (73/73),
+corrections « eau », « physique : saut sous terre », « couler sans Espace » et Lot 1 (survie) inclus.*
